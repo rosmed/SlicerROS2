@@ -1,0 +1,111 @@
+# SlicerROS2MacOSPostFixup.cmake.in
+#
+# Runs via CPACK_PRE_BUILD_SCRIPTS on macOS after SlicerExtensionCPackBundleFixup
+# completes and before CPack creates the .tar.gz archive:
+#   1. Strips host build-tree LC_RPATHs (/Users/..., /opt/...) so packaged
+#      binaries have no build-machine path references.
+#   2. Adds relative @loader_path LC_RPATH entries so @rpath/Extensions-<rev>/...
+#      and @rpath/librcl_logging_spdlog.dylib resolve even when installed outside
+#      Slicer.app/Contents.
+#   3. Re-signs every Mach-O binary (.dylib, .so) with an ad-hoc signature so
+#      Apple Silicon (arm64) dyld accepts binaries modified by install_name_tool.
+
+if(NOT APPLE)
+  return()
+endif()
+
+set(_stage_root "${CPACK_TEMPORARY_DIRECTORY}")
+if(NOT _stage_root OR NOT EXISTS "${_stage_root}")
+  message(WARNING "[SlicerROS2PostFixup] CPACK_TEMPORARY_DIRECTORY not set or missing: ${_stage_root}")
+  return()
+endif()
+
+set(_ext_rel "@Slicer_INSTALL_ROOT@@Slicer_BUNDLE_EXTENSIONS_LOCATION@")
+set(_ext_dir "${_stage_root}/${_ext_rel}")
+if(NOT EXISTS "${_ext_dir}")
+  message(WARNING "[SlicerROS2PostFixup] Extension staging directory not found: ${_ext_dir}")
+  return()
+endif()
+
+# Parent directory of Extensions-<rev>/ (i.e. Slicer.app/Contents)
+get_filename_component(_contents_dir "${_ext_dir}/../.." ABSOLUTE)
+
+file(GLOB_RECURSE _binaries
+  "${_ext_dir}/*.dylib"
+  "${_ext_dir}/*.so"
+)
+
+set(_signed_count 0)
+foreach(_bin IN LISTS _binaries)
+  if(IS_SYMLINK "${_bin}")
+    continue()
+  endif()
+
+  # Inspect existing LC_RPATH entries
+  execute_process(
+    COMMAND otool -l "${_bin}"
+    OUTPUT_VARIABLE _otool_out
+    ERROR_QUIET
+  )
+  string(REGEX MATCHALL "path ([^\n]+) \\(offset" _rpath_matches "${_otool_out}")
+  set(_existing_rpaths)
+  set(_delete_args)
+  foreach(_m IN LISTS _rpath_matches)
+    string(REGEX REPLACE "^path (.*) \\(offset$" "\\1" _rp "${_m}")
+    list(APPEND _existing_rpaths "${_rp}")
+    if(_rp MATCHES "^(/Users/|/opt/|/home/)")
+      list(APPEND _delete_args -delete_rpath "${_rp}")
+    endif()
+  endforeach()
+
+  # Compute relative path from this binary's directory to:
+  #   - _contents_dir (so @rpath/Extensions-<rev>/SlicerROS2/... resolves anywhere)
+  #   - _ext_dir/@Slicer_THIRDPARTY_LIB_DIR@ (so bare @rpath/librcl_logging_spdlog.dylib resolves)
+  get_filename_component(_bin_dir "${_bin}" DIRECTORY)
+  file(RELATIVE_PATH _rel_to_contents "${_bin_dir}" "${_contents_dir}")
+  string(REGEX REPLACE "/$" "" _rel_to_contents "${_rel_to_contents}")
+  file(RELATIVE_PATH _rel_to_lib "${_bin_dir}" "${_ext_dir}/@Slicer_THIRDPARTY_LIB_DIR@")
+  string(REGEX REPLACE "/$" "" _rel_to_lib "${_rel_to_lib}")
+
+  set(_desired_rpaths)
+  if(_rel_to_contents)
+    list(APPEND _desired_rpaths "@loader_path/${_rel_to_contents}")
+  else()
+    list(APPEND _desired_rpaths "@loader_path")
+  endif()
+  if(_rel_to_lib)
+    list(APPEND _desired_rpaths "@loader_path/${_rel_to_lib}")
+  else()
+    list(APPEND _desired_rpaths "@loader_path")
+  endif()
+  list(REMOVE_DUPLICATES _desired_rpaths)
+
+  set(_add_args)
+  foreach(_rp IN LISTS _desired_rpaths)
+    list(FIND _existing_rpaths "${_rp}" _idx)
+    if(_idx EQUAL -1)
+      list(APPEND _add_args -add_rpath "${_rp}")
+    endif()
+  endforeach()
+
+  if(_delete_args OR _add_args)
+    execute_process(
+      COMMAND install_name_tool ${_delete_args} ${_add_args} "${_bin}"
+      ERROR_QUIET
+    )
+  endif()
+
+  # Ad-hoc codesign (required on arm64 after install_name_tool modifications)
+  execute_process(
+    COMMAND codesign --force --sign - "${_bin}"
+    RESULT_VARIABLE _sign_res
+    ERROR_VARIABLE _sign_err
+  )
+  if(NOT _sign_res EQUAL 0)
+    message(WARNING "[SlicerROS2PostFixup] codesign failed for ${_bin}: ${_sign_err}")
+  else()
+    math(EXPR _signed_count "${_signed_count} + 1")
+  endif()
+endforeach()
+
+message(STATUS "[SlicerROS2PostFixup] Relocated RPATHs and ad-hoc signed ${_signed_count} Mach-O binaries.")

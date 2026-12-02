@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.25...3.31 FATAL_ERROR)
 
 project(SlicerROS2)
 
+set(EXTENSION_NAME "${PROJECT_NAME}")
+
 #-----------------------------------------------------------------------------
 # Extension meta-information
 #-----------------------------------------------------------------------------
@@ -19,6 +21,54 @@ set(EXTENSION_LICENSE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
 set(SUPERBUILD_TOPLEVEL_PROJECT inner)
 
 #-----------------------------------------------------------------------------
+# SuperBuild option & build-tree launcher settings (must be set before UseSlicer)
+#-----------------------------------------------------------------------------
+option(${EXTENSION_NAME}_SUPERBUILD "Build ${EXTENSION_NAME} and the projects it depends on." ON)
+mark_as_advanced(${EXTENSION_NAME}_SUPERBUILD)
+
+if(NOT ${EXTENSION_NAME}_SUPERBUILD)
+  set(MINIMAL_ROS_DIR "" CACHE PATH "Path to minimal_ros2 install prefix")
+  set(MINIMAL_ROS_VENV_DIR "" CACHE PATH "Path to minimal_ros2 Python venv (optional)")
+
+  if(MINIMAL_ROS_DIR AND EXISTS "${MINIMAL_ROS_DIR}")
+    set(_SlicerROS2_MROS_LIB_PATHS "${MINIMAL_ROS_DIR}/lib")
+    file(GLOB _vendor_lib_dirs "${MINIMAL_ROS_DIR}/opt/*/lib")
+    foreach(_vdir IN LISTS _vendor_lib_dirs)
+      if(IS_DIRECTORY "${_vdir}")
+        list(APPEND _SlicerROS2_MROS_LIB_PATHS "${_vdir}")
+      endif()
+    endforeach()
+    if(WIN32)
+      list(APPEND _SlicerROS2_MROS_LIB_PATHS "${MINIMAL_ROS_DIR}/bin")
+    endif()
+    list(APPEND ${SUPERBUILD_TOPLEVEL_PROJECT}_EP_LABEL_LIBRARY_PATHS_LAUNCHER_BUILD
+      _SlicerROS2_MROS_LIB_PATHS)
+
+    set(_SlicerROS2_MROS_PY_PATHS)
+    file(GLOB _mros_sp_dirs
+      "${MINIMAL_ROS_DIR}/lib/python*/site-packages"
+      "${MINIMAL_ROS_DIR}/Lib/site-packages"
+      "${MINIMAL_ROS_VENV_DIR}/lib/python*/site-packages"
+      "${MINIMAL_ROS_VENV_DIR}/Lib/site-packages"
+    )
+    foreach(_sp IN LISTS _mros_sp_dirs)
+      if(IS_DIRECTORY "${_sp}")
+        list(APPEND _SlicerROS2_MROS_PY_PATHS "${_sp}")
+      endif()
+    endforeach()
+    if(_SlicerROS2_MROS_PY_PATHS)
+      list(APPEND ${SUPERBUILD_TOPLEVEL_PROJECT}_EP_LABEL_PYTHONPATH_LAUNCHER_BUILD
+        _SlicerROS2_MROS_PY_PATHS)
+    endif()
+
+    set(_SlicerROS2_MROS_ENVVARS "AMENT_PREFIX_PATH=${MINIMAL_ROS_DIR}")
+    list(APPEND ${SUPERBUILD_TOPLEVEL_PROJECT}_EP_LABEL_ENVVARS_LAUNCHER_BUILD
+      _SlicerROS2_MROS_ENVVARS)
+    list(APPEND EXTENSION_ENVVARS_BUILD "${_SlicerROS2_MROS_ENVVARS}")
+  endif()
+endif()
+
+#-----------------------------------------------------------------------------
 # Extension dependencies
 #-----------------------------------------------------------------------------
 find_package(Slicer REQUIRED)
@@ -31,8 +81,6 @@ mark_as_superbuild(GIT_EXECUTABLE)
 #-----------------------------------------------------------------------------
 # SuperBuild setup
 #-----------------------------------------------------------------------------
-option(${EXTENSION_NAME}_SUPERBUILD "Build ${EXTENSION_NAME} and the projects it depends on." ON)
-mark_as_advanced(${EXTENSION_NAME}_SUPERBUILD)
 if(${EXTENSION_NAME}_SUPERBUILD)
   include("${CMAKE_CURRENT_SOURCE_DIR}/SuperBuild.cmake")
   return()
@@ -68,37 +116,6 @@ endif()
 # Build slicer_ros2_module in-tree so its loadable/scripted targets register
 # directly with SlicerExtensionGenerateConfig and SlicerExtensionCPack.
 add_subdirectory("${slicer_ros2_module_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/ROS2")
-
-#-----------------------------------------------------------------------------
-# Launcher settings for running from the build tree (SlicerWithSlicerROS2)
-#-----------------------------------------------------------------------------
-set(EXTENSION_LIBRARY_PATHS_BUILD "${MINIMAL_ROS_DIR}/lib")
-file(GLOB _vendor_lib_dirs "${MINIMAL_ROS_DIR}/opt/*/lib")
-foreach(_vdir IN LISTS _vendor_lib_dirs)
-  if(IS_DIRECTORY "${_vdir}")
-    list(APPEND EXTENSION_LIBRARY_PATHS_BUILD "${_vdir}")
-  endif()
-endforeach()
-if(WIN32)
-  list(APPEND EXTENSION_LIBRARY_PATHS_BUILD "${MINIMAL_ROS_DIR}/bin")
-endif()
-
-set(EXTENSION_PYTHONPATH_BUILD)
-file(GLOB _mros_sp_dirs
-  "${MINIMAL_ROS_DIR}/lib/python*/site-packages"
-  "${MINIMAL_ROS_DIR}/Lib/site-packages"
-  "${MINIMAL_ROS_VENV_DIR}/lib/python*/site-packages"
-  "${MINIMAL_ROS_VENV_DIR}/Lib/site-packages"
-)
-foreach(_sp IN LISTS _mros_sp_dirs)
-  if(IS_DIRECTORY "${_sp}")
-    list(APPEND EXTENSION_PYTHONPATH_BUILD "${_sp}")
-  endif()
-endforeach()
-
-set(EXTENSION_LAUNCHER_SETTINGS_ENVVARS
-  "AMENT_PREFIX_PATH=${MINIMAL_ROS_DIR}"
-)
 
 #-----------------------------------------------------------------------------
 # Install minimal_ros2 runtime libraries, ament_index, and Python packages
@@ -147,6 +164,7 @@ foreach(_vdir IN LISTS _vendor_lib_dirs)
       FILES_MATCHING ${_shlib_patterns}
       PATTERN "cmake" EXCLUDE
       PATTERN "pkgconfig" EXCLUDE
+      PATTERN "console_bridge" EXCLUDE
     )
   endif()
 endforeach()
@@ -264,6 +282,9 @@ if(APPLE)
     CACHE STRING "Additional library directories for macOS extension bundle fixup" FORCE)
 
   set(_fixup_candidate_patterns
+    "${Slicer_INSTALL_QTLOADABLEMODULES_LIB_DIR}/libvtkSlicerROS2Module*.dylib"
+    "${Slicer_INSTALL_THIRDPARTY_LIB_DIR}/*.dylib"
+    "${_ext_site_packages_install_dir}/*.so"
     "${_ext_site_packages_install_dir}/*/*.so"
     "${_ext_site_packages_install_dir}/*/*.dylib"
     "${_ext_site_packages_install_dir}/*/*/*.so"
@@ -271,12 +292,51 @@ if(APPLE)
   set(${EXTENSION_NAME}_FIXUP_BUNDLE_CANDIDATES_PATTERNS "${_fixup_candidate_patterns}"
     CACHE STRING "Additional candidate glob patterns for macOS extension bundle fixup" FORCE)
 
-  # Ensure Python C extensions inside site-packages resolve against @rpath libraries
+  # NOTE: SlicerExtensionCPackBundleFixup splits each override on '|', so the
+  # regex side must NOT contain '|'.
   set(_fixup_embedded_overrides
-    "${PYTHON_SITE_PACKAGES_SUBDIR}/.*\\.(so|dylib)|${PYTHON_SITE_PACKAGES_SUBDIR}"
+    "libvtkSlicerROS2ModuleMRML\\.dylib|${Slicer_QTLOADABLEMODULES_LIB_DIR}"
+    "libvtkSlicerROS2ModuleLogic\\.dylib|${Slicer_QTLOADABLEMODULES_LIB_DIR}"
+    "${PYTHON_SITE_PACKAGES_SUBDIR}/[^/]+\\.so$|${PYTHON_SITE_PACKAGES_SUBDIR}"
   )
+  # Register each subdirectory under site-packages that contains compiled
+  # extension modules so fixup updates them in place instead of relocating them
+  # into lib/Slicer-X.Y/.
+  set(_all_sp_dirs ${_mros_site_packages})
+  if(DEFINED _venv_site_packages)
+    list(APPEND _all_sp_dirs ${_venv_site_packages})
+  endif()
+  set(_sp_subdirs)
+  foreach(_sp IN LISTS _all_sp_dirs)
+    if(IS_DIRECTORY "${_sp}")
+      file(GLOB_RECURSE _sp_bins RELATIVE "${_sp}" "${_sp}/*.so" "${_sp}/*.dylib")
+      foreach(_bin IN LISTS _sp_bins)
+        get_filename_component(_subdir "${_bin}" DIRECTORY)
+        if(_subdir)
+          list(APPEND _sp_subdirs "${_subdir}")
+        endif()
+      endforeach()
+    endif()
+  endforeach()
+  list(REMOVE_DUPLICATES _sp_subdirs)
+  foreach(_subdir IN LISTS _sp_subdirs)
+    list(APPEND _fixup_embedded_overrides
+      "${PYTHON_SITE_PACKAGES_SUBDIR}/${_subdir}/[^/]+\\.so$|${PYTHON_SITE_PACKAGES_SUBDIR}/${_subdir}"
+      "${PYTHON_SITE_PACKAGES_SUBDIR}/${_subdir}/[^/]+\\.dylib$|${PYTHON_SITE_PACKAGES_SUBDIR}/${_subdir}"
+    )
+  endforeach()
   set(${EXTENSION_NAME}_FIXUP_BUNDLE_EMBEDDED_PATH_OVERRIDES "${_fixup_embedded_overrides}"
     CACHE STRING "Embedded path overrides for macOS extension bundle fixup" FORCE)
+
+  # Strip host build-tree RPATHs, add relative @loader_path RPATHs, and ad-hoc
+  # re-sign all modified Mach-O binaries after SlicerExtensionCPackBundleFixup.
+  set(_macos_postfixup_script "${CMAKE_CURRENT_BINARY_DIR}/SlicerROS2MacOSPostFixup.cmake")
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/CMake/SlicerROS2MacOSPostFixup.cmake.in"
+    "${_macos_postfixup_script}"
+    @ONLY
+  )
+  list(APPEND CPACK_PRE_BUILD_SCRIPTS "${_macos_postfixup_script}")
 endif()
 
 #-----------------------------------------------------------------------------
