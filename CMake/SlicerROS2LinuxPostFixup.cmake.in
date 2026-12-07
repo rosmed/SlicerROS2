@@ -1,0 +1,100 @@
+# SlicerROS2LinuxPostFixup.cmake.in
+#
+# Runs via CPACK_PRE_BUILD_SCRIPTS on Linux before CPack creates the .tar.gz
+# archive:
+#   Replaces any host/build-tree DT_RPATH / DT_RUNPATH entries in packaged ELF
+#   shared libraries (.so, .so.*) with clean relative $ORIGIN paths pointing to
+#   the binary's own directory and the extension's thirdparty library directory
+#   (lib/Slicer-X.Y). Uses CMake's built-in file(RPATH_CHANGE) so no external
+#   patchelf tool is required.
+
+if(NOT UNIX OR APPLE)
+  return()
+endif()
+
+set(_stage_root "${CPACK_TEMPORARY_DIRECTORY}")
+if(NOT _stage_root OR NOT EXISTS "${_stage_root}")
+  message(WARNING "[SlicerROS2LinuxPostFixup] CPACK_TEMPORARY_DIRECTORY not set or missing: ${_stage_root}")
+  return()
+endif()
+
+set(_ext_rel "@Slicer_INSTALL_ROOT@@Slicer_BUNDLE_EXTENSIONS_LOCATION@")
+if(_ext_rel)
+  set(_ext_dir "${_stage_root}/${_ext_rel}")
+else()
+  set(_ext_dir "${_stage_root}")
+endif()
+if(NOT EXISTS "${_ext_dir}")
+  message(WARNING "[SlicerROS2LinuxPostFixup] Extension staging directory not found: ${_ext_dir}")
+  return()
+endif()
+
+find_program(_readelf_exe NAMES readelf)
+if(NOT _readelf_exe)
+  message(WARNING "[SlicerROS2LinuxPostFixup] readelf not found; skipping Linux RPATH cleanup.")
+  return()
+endif()
+
+set(_thirdparty_lib_dir "${_ext_dir}/@Slicer_THIRDPARTY_LIB_DIR@")
+
+file(GLOB_RECURSE _binaries
+  "${_ext_dir}/*.so"
+  "${_ext_dir}/*.so.*"
+)
+
+set(_updated_count 0)
+foreach(_bin IN LISTS _binaries)
+  if(IS_SYMLINK "${_bin}")
+    continue()
+  endif()
+
+  execute_process(
+    COMMAND "${_readelf_exe}" -d "${_bin}"
+    OUTPUT_VARIABLE _readelf_out
+    ERROR_QUIET
+  )
+
+  # Match both DT_RPATH and DT_RUNPATH entries:
+  #   0x... (RUNPATH) Library runpath: [...]
+  #   0x... (RPATH)   Library rpath: [...]
+  if(_readelf_out MATCHES "Library (rpath|runpath): \\[([^]]*)\\]")
+    set(_old_rpath "${CMAKE_MATCH_2}")
+  else()
+    continue()
+  endif()
+
+  # Compute clean relative $ORIGIN RPATH for this binary
+  get_filename_component(_bin_dir "${_bin}" DIRECTORY)
+  file(RELATIVE_PATH _rel_to_lib "${_bin_dir}" "${_thirdparty_lib_dir}")
+  string(REGEX REPLACE "/$" "" _rel_to_lib "${_rel_to_lib}")
+
+  set(_desired_rpaths "\$ORIGIN")
+  if(_rel_to_lib AND NOT _rel_to_lib STREQUAL ".")
+    list(APPEND _desired_rpaths "\$ORIGIN/${_rel_to_lib}")
+  endif()
+  string(JOIN ":" _new_rpath ${_desired_rpaths})
+
+  if(_old_rpath STREQUAL _new_rpath)
+    continue()
+  endif()
+
+  string(LENGTH "${_old_rpath}" _old_len)
+  string(LENGTH "${_new_rpath}" _new_len)
+  if(_new_len LESS_EQUAL _old_len)
+    file(RPATH_CHANGE
+      FILE "${_bin}"
+      OLD_RPATH "${_old_rpath}"
+      NEW_RPATH "${_new_rpath}"
+    )
+    math(EXPR _updated_count "${_updated_count} + 1")
+  else()
+    # Fallback: if existing RPATH contains an absolute build path that is
+    # somehow shorter than _new_rpath, remove it so build paths never leak.
+    if(_old_rpath MATCHES "(^|:)/")
+      file(RPATH_REMOVE FILE "${_bin}")
+      math(EXPR _updated_count "${_updated_count} + 1")
+    endif()
+  endif()
+endforeach()
+
+message(STATUS "[SlicerROS2LinuxPostFixup] Relocated/cleaned ELF RPATHs in ${_updated_count} shared libraries.")

@@ -67,9 +67,13 @@ else()
   endif()
 
   include(ProcessorCount)
-  ProcessorCount(_ncores)
-  if(_ncores EQUAL 0)
-    set(_ncores 4)
+  if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL} AND NOT "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}" STREQUAL "")
+    set(_ncores "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+  else()
+    ProcessorCount(_ncores)
+    if(_ncores EQUAL 0)
+      set(_ncores 4)
+    endif()
   endif()
 
   get_property(_is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
@@ -81,12 +85,28 @@ else()
     set(_mros_config "Release")
   endif()
 
+  # On Linux, Slicer's bundled Python executable relies on PythonSlicer's
+  # launcher to set LD_LIBRARY_PATH to Slicer's libpython. Virtual environments
+  # created from PythonSlicer symlink directly to the underlying python binary,
+  # so prepend Slicer's Python library directory during the minimal_ros2 build
+  # to avoid loading an incompatible system libpython (and do not prepend
+  # Slicer's OpenSSL dir, which would conflict with system git/libk5crypto).
+  set(_mros_build_env_prefix)
+  if(UNIX AND NOT APPLE AND PYTHON_LIBRARY)
+    get_filename_component(_py_lib_dir "${PYTHON_LIBRARY}" DIRECTORY)
+    if(IS_DIRECTORY "${_py_lib_dir}")
+      set(_mros_build_env_prefix
+        ${CMAKE_COMMAND} -E env --modify "LD_LIBRARY_PATH=path_list_prepend:${_py_lib_dir}" --
+      )
+    endif()
+  endif()
+
   ExternalProject_Add(${proj}
     ${${proj}_EP_ARGS}
     ${_mros_download_args}
     BINARY_DIR "${_mros_bin_dir}"
     INSTALL_DIR "${_mros_install_dir}"
-    BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config ${_mros_config} --parallel ${_ncores}
+    BUILD_COMMAND ${_mros_build_env_prefix} ${CMAKE_COMMAND} --build <BINARY_DIR> --config ${_mros_config} --parallel ${_ncores}
     INSTALL_COMMAND ""
     CMAKE_CACHE_ARGS
       -DCMAKE_INSTALL_PREFIX:PATH=${_mros_install_dir}

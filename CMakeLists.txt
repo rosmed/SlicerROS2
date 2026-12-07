@@ -31,8 +31,16 @@ if(NOT ${EXTENSION_NAME}_SUPERBUILD)
   set(MINIMAL_ROS_VENV_DIR "" CACHE PATH "Path to minimal_ros2 Python venv (optional)")
 
   if(MINIMAL_ROS_DIR AND EXISTS "${MINIMAL_ROS_DIR}")
-    set(_SlicerROS2_MROS_LIB_PATHS "${MINIMAL_ROS_DIR}/lib")
-    file(GLOB _vendor_lib_dirs "${MINIMAL_ROS_DIR}/opt/*/lib")
+    set(_SlicerROS2_MROS_LIB_PATHS)
+    foreach(_lib_sub IN ITEMS lib lib64)
+      if(IS_DIRECTORY "${MINIMAL_ROS_DIR}/${_lib_sub}")
+        list(APPEND _SlicerROS2_MROS_LIB_PATHS "${MINIMAL_ROS_DIR}/${_lib_sub}")
+      endif()
+    endforeach()
+    file(GLOB _vendor_lib_dirs
+      "${MINIMAL_ROS_DIR}/opt/*/lib"
+      "${MINIMAL_ROS_DIR}/opt/*/lib64"
+    )
     foreach(_vdir IN LISTS _vendor_lib_dirs)
       if(IS_DIRECTORY "${_vdir}")
         list(APPEND _SlicerROS2_MROS_LIB_PATHS "${_vdir}")
@@ -47,8 +55,10 @@ if(NOT ${EXTENSION_NAME}_SUPERBUILD)
     set(_SlicerROS2_MROS_PY_PATHS)
     file(GLOB _mros_sp_dirs
       "${MINIMAL_ROS_DIR}/lib/python*/site-packages"
+      "${MINIMAL_ROS_DIR}/lib64/python*/site-packages"
       "${MINIMAL_ROS_DIR}/Lib/site-packages"
       "${MINIMAL_ROS_VENV_DIR}/lib/python*/site-packages"
+      "${MINIMAL_ROS_VENV_DIR}/lib64/python*/site-packages"
       "${MINIMAL_ROS_VENV_DIR}/Lib/site-packages"
     )
     foreach(_sp IN LISTS _mros_sp_dirs)
@@ -133,17 +143,20 @@ else()
   set(_shlib_patterns PATTERN "*.so" PATTERN "*.so.*")
 endif()
 
-if(EXISTS "${MINIMAL_ROS_DIR}/lib")
-  install(
-    DIRECTORY "${MINIMAL_ROS_DIR}/lib/"
-    DESTINATION "${Slicer_INSTALL_THIRDPARTY_LIB_DIR}"
-    COMPONENT RuntimeLibraries
-    FILES_MATCHING ${_shlib_patterns}
-    PATTERN "python*" EXCLUDE
-    PATTERN "cmake" EXCLUDE
-    PATTERN "pkgconfig" EXCLUDE
-  )
-endif()
+foreach(_lib_sub IN ITEMS lib lib64)
+  if(EXISTS "${MINIMAL_ROS_DIR}/${_lib_sub}")
+    install(
+      DIRECTORY "${MINIMAL_ROS_DIR}/${_lib_sub}/"
+      DESTINATION "${Slicer_INSTALL_THIRDPARTY_LIB_DIR}"
+      COMPONENT RuntimeLibraries
+      FILES_MATCHING ${_shlib_patterns}
+      PATTERN "python*" EXCLUDE
+      PATTERN "cmake" EXCLUDE
+      PATTERN "pkgconfig" EXCLUDE
+      PATTERN "urdfdom*" EXCLUDE
+    )
+  endif()
+endforeach()
 
 if(WIN32 AND EXISTS "${MINIMAL_ROS_DIR}/bin")
   install(
@@ -189,11 +202,61 @@ if(EXISTS "${MINIMAL_ROS_DIR}/share/ament_index")
     DESTINATION "${_ext_share_install_dir}"
     COMPONENT RuntimeLibraries
   )
+
+  # 3b. pluginlib XML descriptors (e.g. share/urdf/urdf_parser_description.xml)
+  # and plugin shared libraries searched under <prefix>/lib or <prefix>/bin.
+  file(GLOB _pluginlib_index_files
+    "${MINIMAL_ROS_DIR}/share/ament_index/resource_index/*__pluginlib__plugin/*"
+  )
+  foreach(_idx_file IN LISTS _pluginlib_index_files)
+    if(NOT IS_DIRECTORY "${_idx_file}")
+      file(STRINGS "${_idx_file}" _xml_rel_paths)
+      foreach(_xml_rel IN LISTS _xml_rel_paths)
+        if(_xml_rel AND EXISTS "${MINIMAL_ROS_DIR}/${_xml_rel}")
+          get_filename_component(_xml_dir "${_xml_rel}" DIRECTORY)
+          install(
+            FILES "${MINIMAL_ROS_DIR}/${_xml_rel}"
+            DESTINATION "${_ext_install_root}${_xml_dir}"
+            COMPONENT RuntimeLibraries
+          )
+          if(EXISTS "${MINIMAL_ROS_DIR}/${_xml_dir}/package.xml")
+            install(
+              FILES "${MINIMAL_ROS_DIR}/${_xml_dir}/package.xml"
+              DESTINATION "${_ext_install_root}${_xml_dir}"
+              COMPONENT RuntimeLibraries
+            )
+          endif()
+        endif()
+      endforeach()
+    endif()
+  endforeach()
+
+  # pluginlib searches <prefix>/lib (Unix) and <prefix>/bin (Windows) directly,
+  # not Slicer's lib/Slicer-X.Y subdirectory.
+  file(GLOB _urdf_plugin_libs
+    "${MINIMAL_ROS_DIR}/lib/liburdf_xml_parser.so*"
+    "${MINIMAL_ROS_DIR}/lib64/liburdf_xml_parser.so*"
+    "${MINIMAL_ROS_DIR}/lib/liburdf_xml_parser*.dylib"
+    "${MINIMAL_ROS_DIR}/bin/urdf_xml_parser.dll"
+  )
+  if(_urdf_plugin_libs)
+    if(WIN32)
+      set(_plugin_lib_dest "${_ext_install_root}bin")
+    else()
+      set(_plugin_lib_dest "${_ext_install_root}lib")
+    endif()
+    install(
+      FILES ${_urdf_plugin_libs}
+      DESTINATION "${_plugin_lib_dest}"
+      COMPONENT RuntimeLibraries
+    )
+  endif()
 endif()
 
 # 4. ROS 2 Python packages (rclpy, rosidl_runtime_py, message/service bindings)
 file(GLOB _mros_site_packages
   "${MINIMAL_ROS_DIR}/lib/python*/site-packages"
+  "${MINIMAL_ROS_DIR}/lib64/python*/site-packages"
   "${MINIMAL_ROS_DIR}/Lib/site-packages"
 )
 foreach(_sp IN LISTS _mros_site_packages)
@@ -284,6 +347,7 @@ if(APPLE)
   set(_fixup_candidate_patterns
     "${Slicer_INSTALL_QTLOADABLEMODULES_LIB_DIR}/libvtkSlicerROS2Module*.dylib"
     "${Slicer_INSTALL_THIRDPARTY_LIB_DIR}/*.dylib"
+    "${_ext_install_root}lib/*.dylib"
     "${_ext_site_packages_install_dir}/*.so"
     "${_ext_site_packages_install_dir}/*/*.so"
     "${_ext_site_packages_install_dir}/*/*.dylib"
@@ -297,6 +361,7 @@ if(APPLE)
   set(_fixup_embedded_overrides
     "libvtkSlicerROS2ModuleMRML\\.dylib|${Slicer_QTLOADABLEMODULES_LIB_DIR}"
     "libvtkSlicerROS2ModuleLogic\\.dylib|${Slicer_QTLOADABLEMODULES_LIB_DIR}"
+    "lib/liburdf_xml_parser\\.dylib|lib"
     "${PYTHON_SITE_PACKAGES_SUBDIR}/[^/]+\\.so$|${PYTHON_SITE_PACKAGES_SUBDIR}"
   )
   # Register each subdirectory under site-packages that contains compiled
@@ -337,6 +402,16 @@ if(APPLE)
     @ONLY
   )
   list(APPEND CPACK_PRE_BUILD_SCRIPTS "${_macos_postfixup_script}")
+elseif(UNIX)
+  # Strip host build-tree RPATHs/RUNPATHs and set clean relative $ORIGIN paths
+  # on all packaged ELF shared libraries before CPack creates the archive.
+  set(_linux_postfixup_script "${CMAKE_CURRENT_BINARY_DIR}/SlicerROS2LinuxPostFixup.cmake")
+  configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/CMake/SlicerROS2LinuxPostFixup.cmake.in"
+    "${_linux_postfixup_script}"
+    @ONLY
+  )
+  list(APPEND CPACK_PRE_BUILD_SCRIPTS "${_linux_postfixup_script}")
 endif()
 
 #-----------------------------------------------------------------------------

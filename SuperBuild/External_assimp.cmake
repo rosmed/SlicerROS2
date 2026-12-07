@@ -7,7 +7,7 @@ ExternalProject_Include_Dependencies(${proj} PROJECT_VAR proj)
 set(ASSIMP_DIR "" CACHE PATH "Path to pre-built assimp install prefix (optional)")
 set(ASSIMP_SOURCE_DIR "" CACHE PATH "Path to local assimp source directory (optional)")
 
-if(ASSIMP_DIR AND EXISTS "${ASSIMP_DIR}/lib")
+if(ASSIMP_DIR AND (EXISTS "${ASSIMP_DIR}/lib" OR EXISTS "${ASSIMP_DIR}/lib64"))
   message(STATUS "[SlicerROS2 SuperBuild] Using pre-built assimp: ${ASSIMP_DIR}")
   ExternalProject_Add_Empty(${proj} DEPENDS ${${proj}_DEPENDS})
 else()
@@ -59,6 +59,7 @@ else()
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR> --config ${_assimp_config}
     CMAKE_CACHE_ARGS
       -DCMAKE_INSTALL_PREFIX:PATH=${_assimp_install_dir}
+      -DCMAKE_INSTALL_LIBDIR:STRING=lib
       -DCMAKE_BUILD_TYPE:STRING=${_assimp_config}
       -DBUILD_SHARED_LIBS:BOOL=OFF
       -DCMAKE_POSITION_INDEPENDENT_CODE:BOOL=ON
