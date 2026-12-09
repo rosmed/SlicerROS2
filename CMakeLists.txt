@@ -48,6 +48,13 @@ if(NOT ${EXTENSION_NAME}_SUPERBUILD)
     endforeach()
     if(WIN32)
       list(APPEND _SlicerROS2_MROS_LIB_PATHS "${MINIMAL_ROS_DIR}/bin")
+      # Vendor DLLs (console_bridge_vendor, spdlog_vendor, ...) are in opt/*/bin on Windows
+      file(GLOB _vendor_bin_dirs "${MINIMAL_ROS_DIR}/opt/*/bin")
+      foreach(_vbdir IN LISTS _vendor_bin_dirs)
+        if(IS_DIRECTORY "${_vbdir}")
+          list(APPEND _SlicerROS2_MROS_LIB_PATHS "${_vbdir}")
+        endif()
+      endforeach()
     endif()
     list(APPEND ${SUPERBUILD_TOPLEVEL_PROJECT}_EP_LABEL_LIBRARY_PATHS_LAUNCHER_BUILD
       _SlicerROS2_MROS_LIB_PATHS)
@@ -87,6 +94,18 @@ mark_as_superbuild(Slicer_DIR)
 
 find_package(Git REQUIRED)
 mark_as_superbuild(GIT_EXECUTABLE)
+
+#-----------------------------------------------------------------------------
+# Testing
+#-----------------------------------------------------------------------------
+# Disabled by default, as no ROS 2 installation is available on the Slicer
+# extension build machines. Tests that only need the bundled minimal_ros2
+# libraries are always enabled (if BUILD_TESTING is ON).
+option(SlicerROS2_ENABLE_TESTS_REQUIRING_ROS_INSTALL
+  "Enable tests that require a ROS 2 installation (not just the bundled minimal_ros2 libraries)"
+  OFF
+  )
+mark_as_superbuild(SlicerROS2_ENABLE_TESTS_REQUIRING_ROS_INSTALL)
 
 #-----------------------------------------------------------------------------
 # SuperBuild setup

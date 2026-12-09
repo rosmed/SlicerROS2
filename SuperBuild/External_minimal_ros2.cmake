@@ -101,6 +101,24 @@ else()
     endif()
   endif()
 
+  # On Windows, the _ssl module of Slicer's bundled Python depends on Slicer's
+  # OpenSSL DLLs, which Python >= 3.8 does not look up in PATH. Slicer's Python
+  # registers the directories listed in the LibraryPaths environment variable
+  # as DLL directories at startup (see slicer_dll_directories.py), which the
+  # PythonSlicer launcher sets, but the virtual environment created from it for
+  # the minimal_ros2 build does not. Without it, pip fails with "SSL module is
+  # not available". If Slicer's Python has the OpenSSL DLLs next to _ssl
+  # (python-cmake-buildsystem COPY_OpenSSL_DLLS option), this is not needed
+  # but harmless.
+  if(WIN32 AND OPENSSL_INCLUDE_DIR)
+    get_filename_component(_openssl_dll_dir "${OPENSSL_INCLUDE_DIR}/../bin" ABSOLUTE)
+    if(IS_DIRECTORY "${_openssl_dll_dir}")
+      set(_mros_build_env_prefix
+        ${CMAKE_COMMAND} -E env --modify "LibraryPaths=path_list_prepend:${_openssl_dll_dir}" --
+      )
+    endif()
+  endif()
+
   ExternalProject_Add(${proj}
     ${${proj}_EP_ARGS}
     ${_mros_download_args}
